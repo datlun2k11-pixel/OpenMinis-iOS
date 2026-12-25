@@ -803,10 +803,40 @@ final class OpenAIProvider: LLMProvider {
 
     // MARK: - Streaming session  [FIX-261031-03]
 
+    // MARK: - [T-ios-ttfb-watchdog] Pre-header watchdog
+
+    /// Thrown when the watchdog in `openStream` fires; the catch maps it to a
+    /// retryable `LLMError.transientError` so the agent loop's existing
+    /// retry / fallback pipeline handles it exactly like a mid-stream stall.
+    private struct StreamOpenTTFBTimeout: Error {}
+
+    /// Whether the pre-header watchdog should fire. Pure, clock-injected.
+    /// One open has three phases:
+    ///   • nothing yet (DNS/TLS, before the first body callback) — fire after
+    ///     `limit` from the start;
+    ///   • uploading — fire only after `limit` with NO progress at all, never
+    ///     while bytes are still moving (a slow upload is legitimate; a wedged
+    ///     one is not);
+    ///   • body fully written — fire after `limit` with no response head.
+    /// Before this watchdog the whole open was guarded by nothing but the
+    /// session's 600 s request timeout: an endpoint that accepts the body and
+    /// never answers (NVIDIA's hosted NIM gateway has been seen black-holing
+    /// exactly the large multimodal requests — the iOS twin of upstream #188's
+    /// Android 30 s TTFB report) kept the turn on "thinking" for ten minutes,
+    /// and the -1001 that finally surfaced went into the retry ladder, which
+    /// re-sent the same body into the same wall.
+    static func ttfbShouldFire(now: Date = Date(), startedAt: Date, limit: TimeInterval,
+                               fullySentAt: Date?, lastProgressAt: Date?) -> Bool {
+        if let fully = fullySentAt { return now.timeIntervalSince(fully) >= limit }
+        if let last = lastProgressAt { return now.timeIntervalSince(last) >= limit }
+        return now.timeIntervalSince(startedAt) >= limit
+    }
+
     /// Opens `request` as a byte stream on a new session of its own
     /// (`makeStreamingSession`), with its request trace as the task delegate.
-    /// A request that fails before the head tears the session down here; the
-    /// caller invalidates it on every other exit.
+    /// A request that fails before the head — on a transport error, or when
+    /// the TTFB watchdog fires — tears the session down here; the caller
+    /// invalidates it on every other exit.
     private func openStream(_ request: URLRequest) async throws -> (URLSession, URLSession.AsyncBytes, URLResponse, LLMRequestTrace) {
         let host = request.url?.host ?? "default"
         // [FEAT-261031-01] Record only: which endpoint this stream went to.
@@ -817,13 +847,60 @@ final class OpenAIProvider: LLMProvider {
         streamTrace?.request(attempt: 1)
         let session = makeStreamingSession(tag: networkTag)
         let trace = LLMRequestTrace(id: LLMRequestTrace.newId(), attempt: 1, tag: networkTag, host: host, session: session)
+        // [T-ios-ttfb-watchdog] The budget is the provider's response idle
+        // timeout — the SAME per-provider setting that bounds mid-stream
+        // silence (ResponseIdleTimeoutSetting), so one knob covers both
+        // phases. A provider that legitimately takes longer before its first
+        // head (a local server prefilling a huge prompt) raises that setting.
+        let idleSeconds = ResponseIdleTimeoutSetting.seconds(forInstanceId: providerInstanceId)
         do {
-            let (bytes, response) = try await session.bytes(for: request, delegate: trace)
-            trace.markHead(status: (response as? HTTPURLResponse)?.statusCode ?? -1)
-            return (session, bytes, response, trace)
+            let limit = TimeInterval(idleSeconds)
+            let startedAt = Date()
+            let opened: (URLSession.AsyncBytes, URLResponse) = try await withThrowingTaskGroup(
+                of: (URLSession.AsyncBytes, URLResponse)?.self
+            ) { group in
+                group.addTask { () -> (URLSession.AsyncBytes, URLResponse)? in
+                    let r = try await session.bytes(for: request, delegate: trace)
+                    return r
+                }
+                group.addTask { () -> (URLSession.AsyncBytes, URLResponse)? in
+                    // One tick a second; exits only when the fire condition is
+                    // met, or is torn down after the open won.
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        if Task.isCancelled { break }
+                        let up = trace.uploadState()
+                        if Self.ttfbShouldFire(startedAt: startedAt, limit: limit,
+                                               fullySentAt: up.fullySentAt, lastProgressAt: up.lastProgressAt) {
+                            logger.error("[TTFB] no response head after \(Int(limit))s "
+                                + "(body sent \(up.sent)/\(up.expected) bytes) — cancelling request \(trace.id) to \(host)")
+                            trace.streamTrace?.note("ttfb", "fired")
+                            return nil
+                        }
+                    }
+                    return nil
+                }
+                let first = try await group.next()!
+                if first == nil {
+                    // The watchdog won. Tear the one-request session down NOW
+                    // — this is what wakes the suspended open above and lets
+                    // the group finish; the mapped error surfaces below.
+                    LLMCancelGate.shared.invalidateAndCancel(session, source: "openai.ttfb")
+                    throw StreamOpenTTFBTimeout()
+                }
+                group.cancelAll()
+                return first!
+            }
+            trace.markHead(status: (opened.1 as? HTTPURLResponse)?.statusCode ?? -1)
+            return (session, opened.0, opened.1, trace)
         } catch {
             LLMCancelGate.shared.finishAndInvalidate(session, source: "openai.open.fail")   // [FIX-261103-11]
             trace.finish(error: error)
+            if error is StreamOpenTTFBTimeout {
+                throw LLMError.transientError(
+                    message: "No response headers from the server \(idleSeconds) seconds after the request "
+                        + "— it may be overloaded, or the request too large for it")
+            }
             throw error
         }
     }

@@ -123,6 +123,14 @@ final class LLMRequestTrace: NSObject, URLSessionTaskDelegate, NetTrailTagged, @
     private var firstAt: Date?
     private var metrics: LLMPoolLogFormat.Metrics?
     private var finished = false
+    /// [T-ios-ttfb-watchdog] Request-body upload progress, read by the
+    /// pre-header watchdog in OpenAIProvider.openStream: when the body last
+    /// moved, and when it was fully written. Both nil until the first
+    /// didSendBodyData callback (the task may still be in DNS/TLS).
+    private var lastBodyProgressAt: Date?
+    private var bodyFullySentAt: Date?
+    private var bodyBytesSent: Int64 = 0
+    private var bodyBytesExpected: Int64 = 0
     /// A failure URLSession reported before the head was marked, waiting for
     /// the caller (see urlSession(_:task:didCompleteWithError:)).
     private var parkedEnd: (error: Error?, set: Bool) = (nil, false)
@@ -162,6 +170,22 @@ final class LLMRequestTrace: NSObject, URLSessionTaskDelegate, NetTrailTagged, @
         lock.unlock()
     }
 
+    /// [T-ios-ttfb-watchdog] A snapshot of the body-upload progress the TTFB
+    /// watchdog races against. Written from the session delegate's
+    /// didSendBodyData, read once a second by the watchdog — under the same
+    /// lock.
+    struct UploadState: Equatable {
+        var fullySentAt: Date?
+        var lastProgressAt: Date?
+        var sent: Int64
+        var expected: Int64
+    }
+    func uploadState() -> UploadState {
+        lock.lock(); defer { lock.unlock() }
+        return UploadState(fullySentAt: bodyFullySentAt, lastProgressAt: lastBodyProgressAt,
+                           sent: bodyBytesSent, expected: bodyBytesExpected)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         let t = metrics.transactionMetrics.last
         var m = LLMPoolLogFormat.Metrics()
@@ -185,9 +209,19 @@ final class LLMRequestTrace: NSObject, URLSessionTaskDelegate, NetTrailTagged, @
         (session.delegate as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didFinishCollecting: metrics)
     }
 
-    /// [FEAT-261031-01] Record only: when the request body was all written.
+    /// [FEAT-261031-01] Feeds the TTFB watchdog too ([T-ios-ttfb-watchdog]):
+    /// when the body was fully written, and when it last moved at all.
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        lock.lock()
+        let now = Date()
+        lastBodyProgressAt = now
+        bodyBytesSent = totalBytesSent
+        bodyBytesExpected = totalBytesExpectedToSend
+        if totalBytesExpectedToSend > 0, totalBytesSent >= totalBytesExpectedToSend, bodyFullySentAt == nil {
+            bodyFullySentAt = now
+        }
+        lock.unlock()
         if totalBytesExpectedToSend > 0, totalBytesSent >= totalBytesExpectedToSend { streamTrace?.bodySent() }
         (session.delegate as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didSendBodyData: bytesSent,
                                                                    totalBytesSent: totalBytesSent,
