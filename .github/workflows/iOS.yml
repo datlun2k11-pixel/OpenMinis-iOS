@@ -91,7 +91,14 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '>=1.25.0'
+          # The pinned github.com/go-json-experiment/json snapshot only
+          # compiles under Go 1.25: its alias.go builds when the jsonv2
+          # experiment is on and aliases stdlib symbols that moved when
+          # v2 landed in the Go 1.26+ stdlib, while with the experiment
+          # off (the Go 1.25 default) the module ships its own
+          # definitions. '>=1.25.0' resolves to 1.27.x, which fails with
+          # "undefined: json.SkipFunc" inside the module itself.
+          go-version: '1.25.x'
 
       - name: Restore native dependency artifacts
         uses: actions/cache@v4
