@@ -22,8 +22,8 @@ env:
 jobs:
   build:
     name: Build Minis (iOS, device)
-    runs-on: macos-26
-    timeout-minutes: 150
+    runs-on: macos-26-intel
+    timeout-minutes: 200
 
     steps:
       - name: Checkout (with submodules)
@@ -47,16 +47,37 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install ninja llvm lld libarchive pkg-config
+          set -euo pipefail
+          # Homebrew ships no x86_64 macOS bottles for the llvm and lld
+          # formulae (arm64 macOS + Linux only), so the toolchain differs by
+          # runner architecture:
+          #   - arm64: brew llvm + lld, both bottled.
+          #   - Intel: `brew install llvm` would compile all of LLVM from
+          #     source for hours. The macos-26-intel image instead preinstalls
+          #     Homebrew llvm@20 (built during image generation), and lld@20
+          #     has an x86_64 bottle.
+          # Either way the iSH VDSO links with -fuse-ld=lld: clang resolves
+          # that to a program named ld.lld next to its own driver or on PATH,
+          # so the matching lld keg goes on PATH and is verified runnable.
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew install ninja llvm lld libarchive pkg-config
+            echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+            echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+            "$(brew --prefix lld)/bin/ld.lld" --version
+          else
+            brew install ninja libarchive pkg-config cmake
+            HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              brew install lld@20
+            # build_ish.sh and the iSH meson look for LLVM clang at
+            # <prefix>/opt/llvm/bin/clang — shim that path to the
+            # preinstalled llvm@20 keg.
+            ln -sfn "$(brew --prefix llvm@20)" "$(brew --prefix)/opt/llvm"
+            echo "$(brew --prefix llvm@20)/bin" >> "$GITHUB_PATH"
+            echo "$(brew --prefix lld@20)/bin" >> "$GITHUB_PATH"
+            "$(brew --prefix lld@20)/bin/ld.lld" --version
+          fi
           python3 -m pip install meson || python3 -m pip install --break-system-packages meson
           meson --version
-          # The iSH VDSO links with -fuse-ld=lld: clang resolves that to a
-          # program named ld.lld next to its own driver or on PATH, and
-          # Homebrew's llvm keg does not ship it (lld is its own formula).
-          # Put both kegs on PATH and verify the linker actually runs.
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-          "$(brew --prefix lld)/bin/ld.lld" --version
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -72,9 +93,9 @@ jobs:
             deps/libs
             deps/include
             deps/resources
-          key: ios-deps-${{ runner.os }}-${{ hashFiles('deps/build_lame.sh', 'deps/build_ffmpeg.sh', 'deps/build_ish.sh', 'deps/prepare_alpine_rootfs.sh', 'deps/build_rclone_ios.sh') }}
+          key: ios-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deps/build_lame.sh', 'deps/build_ffmpeg.sh', 'deps/build_ish.sh', 'deps/prepare_alpine_rootfs.sh', 'deps/build_rclone_ios.sh') }}
           restore-keys: |
-            ios-deps-${{ runner.os }}-
+            ios-deps-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build native dependencies
         run: |
