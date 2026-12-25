@@ -22,7 +22,7 @@ env:
 jobs:
   build:
     name: Build Minis (iOS, device)
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 200
 
     steps:
