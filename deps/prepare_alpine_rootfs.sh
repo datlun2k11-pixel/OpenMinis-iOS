@@ -133,6 +133,19 @@ build_fakefsify() {
     mkdir -p "$BUILD_DIR"
     cd "$ISH_DIR"
 
+    # The ish meson.build picks the gadget sources by host cpu family
+    # (gadgets are offloaded as native code), and this fork only ships
+    # gadgets-aarch64. That is fine for the device cross build, whose
+    # [host_machine] is aarch64, but the native build on an x86_64 Mac
+    # asks for asbestos/guest-arm64/gadgets-x86_64 and fails at configure
+    # time — even though the only target we build here, tools/fakefsify,
+    # links just libfakefs + libarchive and never compiles the gadgets.
+    # Alias the missing directory so meson finds every file it lists.
+    if [ "$(uname -m)" != "arm64" ] && [ ! -e "asbestos/guest-arm64/gadgets-x86_64" ]; then
+        ln -s gadgets-aarch64 "asbestos/guest-arm64/gadgets-x86_64"
+        log_info "Aliased gadgets-x86_64 -> gadgets-aarch64 for the native build"
+    fi
+
     # Configure for native build (not cross-compile)
     if [ ! -f "$BUILD_DIR/build.ninja" ]; then
         log_info "Configuring native meson build..."
