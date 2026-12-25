@@ -136,6 +136,16 @@ build_fakefsify() {
     # Configure for native build (not cross-compile)
     if [ ! -f "$BUILD_DIR/build.ninja" ]; then
         log_info "Configuring native meson build..."
+        # fakefsify is a host-side archive converter, but iSH's top-level
+        # Meson project still requires gadget sources for guest_arch. There
+        # are no ARM64-guest gadgets for an x86_64 host, so use the x86 guest
+        # profile only for this tool on Intel Macs. The rootfs itself remains
+        # aarch64 (ALPINE_ARCH above); this does not change the iOS build in
+        # build_ish.sh, which always targets an ARM64 guest.
+        local NATIVE_GUEST_ARCH="arm64"
+        if [ "$(uname -m)" = "x86_64" ]; then
+            NATIVE_GUEST_ARCH="x86"
+        fi
         # Deliberately no -Db_ndebug here (unlike build_ish.sh, which disables
         # asserts for release). This build produces only tools/fakefsify, a
         # host-side tool that runs on this Mac and never ships to a device, so
@@ -146,7 +156,7 @@ build_fakefsify() {
             -Dlog="" \
             -Dkernel=ish \
             -Dengine=asbestos \
-            -Dguest_arch=arm64
+            -Dguest_arch="$NATIVE_GUEST_ARCH"
     fi
 
     # Build only fakefsify
