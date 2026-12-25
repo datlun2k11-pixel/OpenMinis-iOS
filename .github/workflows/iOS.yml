@@ -22,7 +22,7 @@ env:
 jobs:
   build:
     name: Build Minis (iOS, device)
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 200
 
     steps:
@@ -66,16 +66,17 @@ jobs:
             echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
             "$(brew --prefix lld)/bin/ld.lld" --version
           else
-            # A single guarded command: without the guards brew upgrades the
-            # image's preinstalled cmake/pkgconf/lz4/xz/zstd — none of which
-            # has an x86_64 macOS bottle — so it compiles cmake from source
-            # for the better part of an hour for nothing. The preinstalled
-            # cmake 4.4.3 already satisfies libarchive's and lld@20's build
-            # deps, ninja and pkgconf are current, libb2 pours from a
-            # bottle, and only libarchive itself is built from source.
-            HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
-              HOMEBREW_NO_INSTALL_CLEANUP=1 \
-              brew install ninja libarchive pkg-config lld@20
+            # HOMEBREW_NO_INSTALL_UPGRADE does not stop brew from upgrading
+            # outdated DEPENDENCIES ("Dependencies will still be upgraded"),
+            # which on x86_64 macOS means building cmake from source for
+            # half an hour. Everything libarchive and lld@20 depend on is
+            # already on the image (ninja, pkgconf, cmake 4.4.3, lz4, xz,
+            # zstd, llvm@20) and only libb2 is missing, so pour libb2 and
+            # install the two gaps with their dependency graph ignored —
+            # that compiles only libarchive from source, a few minutes.
+            brew install libb2
+            HOMEBREW_NO_INSTALL_CLEANUP=1 \
+              brew install --ignore-dependencies libarchive lld@20
             # build_ish.sh and the iSH meson look for LLVM clang at
             # <prefix>/opt/llvm/bin/clang — shim that path to the
             # preinstalled llvm@20 keg.
