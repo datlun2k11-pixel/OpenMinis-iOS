@@ -22,7 +22,7 @@ env:
 jobs:
   build:
     name: Build Minis (iOS, device)
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     timeout-minutes: 200
 
     steps:
@@ -31,14 +31,21 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Select the newest Xcode 26
+      - name: Select the newest stable Xcode
         run: |
           ls /Applications | grep -i xcode || true
-          if compgen -G "/Applications/Xcode_26*.app" > /dev/null; then
-            sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          else
-            sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          # Prefer the newest numbered Xcode, skipping pre-releases: on the
+          # xcode-27 image sort -V would otherwise pick the
+          # Xcode_27.3_Release_Candidate.app over the stable 27.2. The app
+          # source uses APIs declared only in the iOS 27 SDK (guarded by
+          # #available(iOS 27.0, *) at runtime), so an iOS 26 SDK cannot
+          # compile it — Xcode 27 or newer is required.
+          sel="$(ls -d /Applications/Xcode_[0-9]*.app 2>/dev/null \
+                 | grep -viE 'beta|rc|release_candidate' | sort -V | tail -1)"
+          if [ -z "$sel" ]; then
+            sel="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
           fi
+          sudo xcode-select -s "$sel"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
