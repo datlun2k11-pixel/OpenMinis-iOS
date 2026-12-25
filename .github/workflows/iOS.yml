@@ -46,6 +46,7 @@ jobs:
         run: xcodebuild -downloadComponent MetalToolchain || true
 
       - name: Install build tools
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           # Homebrew ships no x86_64 macOS bottles for the llvm and lld
@@ -65,9 +66,16 @@ jobs:
             echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
             "$(brew --prefix lld)/bin/ld.lld" --version
           else
-            brew install ninja libarchive pkg-config cmake
+            # A single guarded command: without the guards brew upgrades the
+            # image's preinstalled cmake/pkgconf/lz4/xz/zstd — none of which
+            # has an x86_64 macOS bottle — so it compiles cmake from source
+            # for the better part of an hour for nothing. The preinstalled
+            # cmake 4.4.3 already satisfies libarchive's and lld@20's build
+            # deps, ninja and pkgconf are current, libb2 pours from a
+            # bottle, and only libarchive itself is built from source.
             HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
-              brew install lld@20
+              HOMEBREW_NO_INSTALL_CLEANUP=1 \
+              brew install ninja libarchive pkg-config lld@20
             # build_ish.sh and the iSH meson look for LLVM clang at
             # <prefix>/opt/llvm/bin/clang — shim that path to the
             # preinstalled llvm@20 keg.
