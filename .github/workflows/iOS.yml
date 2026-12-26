@@ -137,11 +137,27 @@ jobs:
       - name: Build the app (device, unsigned)
         run: |
           set -o pipefail
+          # The source uses a few iOS 27 APIs behind #available guards.
+          # #available gates runtime availability only — the SDK must still
+          # declare the symbols to compile them. When building with an iOS
+          # 26 SDK (Xcode 26, e.g. the Intel runners), define IOS_27_SDK to
+          # compile those call sites out entirely; with Xcode 27+ they
+          # build as written. $(inherited) keeps DEBUG and any project
+          # conditions intact.
+          cond=()
+          major="$(xcodebuild -version | sed -E 's/^Xcode ([0-9]+).*/\1/')"
+          if [ "$major" -lt 27 ]; then
+            echo "Xcode $major: compiling the iOS 27 call sites out"
+          else
+            echo "Xcode $major: keeping the iOS 27 call sites"
+            cond=(SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) IOS_27_SDK')
+          fi
           xcodebuild -project "$XCODE_PROJECT" -scheme Minis \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            "${cond[@]}" \
             build 2>&1 | xcbeautify
 
       - name: Package an unsigned .ipa

@@ -17,6 +17,7 @@ enum MinisToolbarPriority {
     /// Above every other item: the last to leave the bar.
     case highest
 
+#if IOS_27_SDK
     @available(iOS 27.0, *)
     fileprivate var system: ToolbarItemVisibilityPriority {
         switch self {
@@ -26,16 +27,24 @@ enum MinisToolbarPriority {
         case .highest: ToolbarItemVisibilityPriority(higherThan: .high)
         }
     }
+#endif
 }
 
 extension ToolbarContent {
     /// See `MinisToolbarPriority`.
     @ToolbarContentBuilder
     func minisVisibilityPriority(_ priority: MinisToolbarPriority) -> some ToolbarContent {
+#if IOS_27_SDK
         if #available(iOS 27.0, *) {
             self.visibilityPriority(priority.system)
         } else {
             self
         }
+#else
+        // Building against an SDK without the iOS 27 declarations (an older
+        // Xcode): the priority API does not exist, so keep the usual
+        // behaviour exactly as on pre-27 systems.
+        self
+#endif
     }
 }
