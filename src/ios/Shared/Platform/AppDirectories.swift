@@ -36,4 +36,22 @@ enum AppDirectories {
         return url
         #endif
     }
+
+    /// Like `appGroupContainer`, but never nil. iOS returns nil from
+    /// `containerURL(forSecurityApplicationGroupIdentifier:)` when the
+    /// process has no entitlement for the group — exactly what an unsigned
+    /// or free-provisioned sideload gets — and code that force-unwrapped
+    /// that nil crashed at launch (EXC_BREAKPOINT in minisAppGroupRoot).
+    /// Fall back to a directory inside this process's own sandbox so the
+    /// app still runs: app-group-only surfaces (the Files-visible
+    /// FileProvider layout, extension sharing) degrade to sandbox-local
+    /// storage until the app is installed with the entitlement.
+    static func appGroupContainerOrSandboxFallback(_ groupID: String) -> URL {
+        if let url = appGroupContainer(groupID) { return url }
+        let fallback = applicationSupport
+            .appendingPathComponent("AppGroupFallback", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        NSLog("AppDirectories: App Group %@ is not provisioned; using sandbox fallback %@", groupID, fallback.path)
+        return fallback
+    }
 }
